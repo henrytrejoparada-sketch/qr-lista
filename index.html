@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Leer QR</title>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #0f172a; color: #fff; text-align: center; padding: 12px; }
+    video { width: 100%; max-width: 420px; border-radius: 12px; background: #000; }
+    #estado { margin-top: 12px; font-size: 16px; }
+    button { margin-top: 12px; padding: 10px 16px; border: 0; border-radius: 8px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <video id="v" autoplay playsinline muted></video>
+  <div id="estado">Apunte el QR...</div>
+  <button id="btn-copiar" type="button" style="display:none;" onclick="copiar()">Copiar NIE</button>
+  <script>
+    var ultimoNie = "";
+    var detector = ("BarcodeDetector" in window) ? new BarcodeDetector({ formats: ["qr_code"] }) : null;
+
+    function devolverNie(raw) {
+      var nie = String(raw || "").split("|")[0].replace(/\D+/g, "").trim();
+      if (!nie || nie === ultimoNie) return;
+      ultimoNie = nie;
+      document.getElementById("estado").textContent = "NIE: " + nie;
+      document.getElementById("btn-copiar").style.display = "inline-block";
+
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ tipo: "QR_NIE", nie: nie }, "*");
+        setTimeout(function () { window.close(); }, 250);
+      }
+    }
+
+    function copiar() {
+      if (!ultimoNie || !navigator.clipboard) return;
+      navigator.clipboard.writeText(ultimoNie);
+    }
+
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } })
+      .then(function (stream) {
+        var v = document.getElementById("v");
+        v.srcObject = stream;
+        if (!detector) {
+          document.getElementById("estado").textContent = "Use pistola QR o escriba el NIE en el panel.";
+          return;
+        }
+        setInterval(function () {
+          if (v.readyState < 2) return;
+          detector.detect(v).then(function (codes) {
+            if (codes && codes.length) devolverNie(codes[0].rawValue);
+          }).catch(function () {});
+        }, 500);
+      })
+      .catch(function (e) {
+        document.getElementById("estado").textContent = "Cámara no disponible: " + (e && e.name ? e.name : "error");
+      });
+  </script>
+</body>
+</html>
