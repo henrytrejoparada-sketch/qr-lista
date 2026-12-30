@@ -1,114 +1,18 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Escáner QR — Asistencia</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: Arial, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      padding: 16px;
-      gap: 12px;
-    }
-    .caja {
-      width: 100%;
-      max-width: 480px;
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 14px;
-      padding: 16px;
-      text-align: center;
-    }
-    video {
-      width: 100%;
-      border-radius: 10px;
-      background: #000;
-      max-height: 360px;
-      object-fit: cover;
-    }
-    .estado {
-      margin-top: 10px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: #0f172a;
-      font-size: 14px;
-      font-weight: bold;
-    }
-    .estado.ok { color: #4ade80; border: 1px solid #22c55e; }
-    .estado.warn { color: #facc15; border: 1px solid #eab308; }
-    .estado.err { color: #f87171; border: 1px solid #ef4444; }
-    .fila {
-      display: flex;
-      gap: 8px;
-      margin-top: 10px;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-    button {
-      border: none;
-      border-radius: 8px;
-      padding: 10px 14px;
-      font-weight: bold;
-      cursor: pointer;
-      font-size: 14px;
-    }
-    .btn-prim { background: #2563eb; color: #fff; }
-    .btn-sec { background: #475569; color: #fff; }
-    .nota { font-size: 12px; color: #94a3b8; margin-top: 8px; }
-  </style>
-</head>
-<body>
-  <div class="caja">
-    <h2 style="margin:0 0 10px 0;">Scaner QR de Asistencia</h2>
-    <video id="video" autoplay playsinline muted></video>
-    <div id="estado" class="estado">Iniciando cámara...</div>
-    <div class="fila">
-      <button type="button" class="btn-prim" onclick="activarAudio()">Activar sonido</button>
-      <button type="button" class="btn-sec" onclick="reiniciarFiltroRepetidos()">Limpiar filtro repetidos</button>
-    </div>
-    <div class="nota">La ventana permanece abierta al registrar bien; se cierra solo ante error.</div>
-  </div>
+function tonoPulso(freq, duracion, tipoOnda, ganancia, retraso) {
+      const t0 = audioCtx.currentTime + (retraso || 0);
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = tipoOnda || "square";
+      osc.frequency.setValueAtTime(freq, t0);
 
-  <!-- Decodificador QR de respaldo si el navegador no tiene BarcodeDetector nativo -->
-  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
-  <script>
-    const COOLDOWN_MS = 4000; // Ventana mínima para ignorar lecturas repetidas del mismo NIE
-    const recientes = new Map(); // nie -> timestamp último envío
-    const enviadosSesion = new Set(); // NIEs ya enviados en esta sesión del escáner
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(ganancia || 0.22, t0 + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duracion);
 
-    let stream = null;
-    let rafId = null;
-    let audioCtx = null;
-    let cerrandoPorError = false;
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    const detector = ("BarcodeDetector" in window)
-      ? new BarcodeDetector({ formats: ["qr_code"] })
-      : null;
-
-    function setEstado(texto, tipo) {
-      const el = document.getElementById("estado");
-      el.textContent = texto;
-      el.className = "estado " + (tipo || "");
-    }
-
-    function activarAudio() {
-      try {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return;
-        if (!audioCtx) audioCtx = new Ctx();
-        if (audioCtx.state === "suspended") audioCtx.resume();
-        sonar("ok");
-      } catch (_) {}
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(t0);
+      osc.stop(t0 + duracion + 0.02);
     }
 
     function sonar(tipo) {
@@ -118,180 +22,18 @@
         if (!audioCtx) audioCtx = new Ctx();
         if (audioCtx.state === "suspended") audioCtx.resume();
 
-        const ahora = audioCtx.currentTime;
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-
         if (tipo === "ok") {
-          osc.type = "sine";
-          osc.frequency.setValueAtTime(920, ahora);
-          osc.frequency.setValueAtTime(1240, ahora + 0.08);
-          gain.gain.setValueAtTime(0.18, ahora);
-          gain.gain.exponentialRampToValueAtTime(0.001, ahora + 0.22);
-          osc.start(ahora);
-          osc.stop(ahora + 0.23);
+          // Clásico "BIP" seco de caja de supermercado
+          tonoPulso(2450, 0.085, "square", 0.16, 0);
+          tonoPulso(2750, 0.055, "triangle", 0.12, 0.065);
         } else if (tipo === "repetido") {
-          osc.type = "triangle";
-          osc.frequency.setValueAtTime(520, ahora);
-          gain.gain.setValueAtTime(0.12, ahora);
-          gain.gain.exponentialRampToValueAtTime(0.001, ahora + 0.14);
-          osc.start(ahora);
-          osc.stop(ahora + 0.15);
+          // Doble "pip-pip" corto para avisar que ya se leyó
+          tonoPulso(1400, 0.05, "square", 0.09, 0);
+          tonoPulso(1400, 0.05, "square", 0.09, 0.09);
         } else {
-          // Sonido de alerta / error
-          osc.type = "sawtooth";
-          osc.frequency.setValueAtTime(250, ahora);
-          osc.frequency.setValueAtTime(165, ahora + 0.14);
-          gain.gain.setValueAtTime(0.22, ahora);
-          gain.gain.exponentialRampToValueAtTime(0.001, ahora + 0.36);
-          osc.start(ahora);
-          osc.stop(ahora + 0.38);
+          // Alerta / error: dos pulsos graves de rechazo
+          tonoPulso(310, 0.14, "sawtooth", 0.22, 0);
+          tonoPulso(210, 0.22, "sawtooth", 0.24, 0.16);
         }
       } catch (_) {}
     }
-
-    function cerrarPorError(motivo) {
-      if (cerrandoPorError) return;
-      cerrandoPorError = true;
-      setEstado(motivo || "Error al escanear. Cerrando...", "err");
-      sonar("error");
-      detenerCamara();
-      setTimeout(() => {
-        try { window.close(); } catch (_) {}
-      }, 650);
-    }
-
-    function detenerCamara() {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (stream) {
-        stream.getTracks().forEach(t => t.stop());
-        stream = null;
-      }
-    }
-
-    function reiniciarFiltroRepetidos() {
-      recientes.clear();
-      enviadosSesion.clear();
-      setEstado("Filtro de repetidos reiniciado. Listo para escanear.", "ok");
-      sonar("ok");
-    }
-
-    function extraerNie(raw) {
-      const limpio = String(raw || "").replace(/\D+/g, "").trim();
-      return limpio.length >= 4 ? limpio : "";
-    }
-
-    function esRepetido(nie) {
-      const ahora = Date.now();
-      const prev = recientes.get(nie) || 0;
-      if (enviadosSesion.has(nie) || (ahora - prev) < COOLDOWN_MS) {
-        return true;
-      }
-      return false;
-    }
-
-    function enviarNieAlPanel(nie) {
-      const destino = window.opener;
-      if (!destino || destino.closed) {
-        cerrarPorError("No se encontró el Panel Docente. Cerrando...");
-        return;
-      }
-
-      if (esRepetido(nie)) {
-        sonar("repetido");
-        setEstado("NIE repetido ignorado: " + nie, "warn");
-        return;
-      }
-
-      recientes.set(nie, Date.now());
-      enviadosSesion.add(nie);
-
-      try {
-        destino.postMessage({ tipo: "QR_NIE", nie: nie }, "*");
-        sonar("ok");
-        setEstado("NIE enviado: " + nie + " (continúe escaneando)", "ok");
-      } catch (_) {
-        cerrarPorError("Error enviando NIE al panel. Cerrando...");
-      }
-    }
-
-    // Si el Panel Docente detecta error al guardar, puede notificar para cerrar esta pestaña
-    window.addEventListener("message", (ev) => {
-      const data = ev && ev.data;
-      if (!data || typeof data !== "object") return;
-      if (data.tipo === "QR_ERROR") {
-        cerrarPorError(data.mensaje || "Error en Panel Docente. Cerrando...");
-      } else if (data.tipo === "QR_OK_PERMITIR_REENVIO" && data.nie) {
-        enviadosSesion.delete(String(data.nie));
-      }
-    });
-
-    async function iniciarCamara() {
-      try {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          cerrarPorError("Cámara no soportada en este navegador.");
-          return;
-        }
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
-          audio: false
-        });
-        const video = document.getElementById("video");
-        video.srcObject = stream;
-        await video.play();
-        setEstado("Cámara lista. Escanee un código QR...", "ok");
-        bucleLectura();
-      } catch (_) {
-        cerrarPorError("No se pudo abrir la cámara o faltan permisos.");
-      }
-    }
-
-    async function bucleLectura() {
-      if (cerrandoPorError) return;
-      const video = document.getElementById("video");
-
-      if (video.readyState === video.HAVE_ENOUGH_DATA) {
-        try {
-          if (detector) {
-            const codes = await detector.detect(video);
-            if (codes && codes.length > 0) {
-              const nie = extraerNie(codes[0].rawValue);
-              if (nie) {
-                enviarNieAlPanel(nie);
-              } else {
-                cerrarPorError("QR inválido (sin NIE). Cerrando...");
-                return;
-              }
-            }
-          } else if (typeof jsQR === "function") {
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
-            if (code && code.data) {
-              const nie = extraerNie(code.data);
-              if (nie) {
-                enviarNieAlPanel(nie);
-              } else {
-                cerrarPorError("QR inválido (sin NIE). Cerrando...");
-                return;
-              }
-            }
-          }
-        } catch (_) {
-          cerrarPorError("Error leyendo QR. Cerrando...");
-          return;
-        }
-      }
-
-      rafId = requestAnimationFrame(bucleLectura);
-    }
-
-    window.addEventListener("beforeunload", detenerCamara);
-    iniciarCamara();
-  </script>
-</body>
-</html>
