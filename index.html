@@ -80,7 +80,8 @@
 
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
   <script>
-    const COOLDOWN_MS = 4000;
+    const COOLDOWN_MS = 6500;
+    const PAUSA_POST_LECTURA_MS = 1600;
     const recientes = new Map();
     const enviadosSesion = new Set();
 
@@ -88,6 +89,10 @@
     let rafId = null;
     let audioCtx = null;
     let cerrandoPorError = false;
+    let bloqueadoLectura = false;
+    let ultimoNieLeido = "";
+    let ultimoTiempoLectura = 0;
+
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const detector = ("BarcodeDetector" in window)
@@ -117,13 +122,14 @@
       const gain = audioCtx.createGain();
       osc.type = tipoOnda || "square";
       osc.frequency.setValueAtTime(freq, t0);
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(ganancia || 0.22, t0 + 0.008);
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(ganancia || 0.28, t0 + 0.005);
+      gain.gain.setValueAtTime(ganancia || 0.28, t0 + Math.max(0.01, duracion - 0.025));
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duracion);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start(t0);
-      osc.stop(t0 + duracion + 0.02);
+      osc.stop(t0 + duracion + 0.03);
     }
 
     function sonar(tipo) {
@@ -133,14 +139,13 @@
         if (!audioCtx) audioCtx = new Ctx();
         if (audioCtx.state === "suspended") audioCtx.resume();
         if (tipo === "ok") {
-          tonoPulso(2450, 0.085, "square", 0.16, 0);
-          tonoPulso(2750, 0.055, "triangle", 0.12, 0.065);
+          tonoPulso(2150, 0.19, "square", 0.26, 0);
         } else if (tipo === "repetido") {
-          tonoPulso(1400, 0.05, "square", 0.09, 0);
-          tonoPulso(1400, 0.05, "square", 0.09, 0.09);
+          tonoPulso(1250, 0.09, "square", 0.16, 0);
+          tonoPulso(1250, 0.09, "square", 0.16, 0.18);
         } else {
-          tonoPulso(310, 0.14, "sawtooth", 0.22, 0);
-          tonoPulso(210, 0.22, "sawtooth", 0.24, 0.16);
+          tonoPulso(280, 0.22, "sawtooth", 0.28, 0);
+          tonoPulso(195, 0.30, "sawtooth", 0.30, 0.24);
         }
       } catch (e) {}
     }
@@ -167,6 +172,9 @@
     function reiniciarFiltroRepetidos() {
       recientes.clear();
       enviadosSesion.clear();
+      bloqueadoLectura = false;
+      ultimoNieLeido = "";
+      ultimoTiempoLectura = 0;
       setEstado("Filtro de repetidos reiniciado. Listo para escanear.", "ok");
       sonar("ok");
     }
@@ -179,13 +187,18 @@
     function esRepetido(nie) {
       const ahora = Date.now();
       const prev = recientes.get(nie) || 0;
-      if (enviadosSesion.has(nie) || (ahora - prev) < COOLDOWN_MS) {
-        return true;
-      }
-      return false;
+      return enviadosSesion.has(nie) || (ahora - prev) < COOLDOWN_MS;
     }
 
     function enviarNieAlPanel(nie) {
+      const ahora = Date.now();
+      if (bloqueadoLectura) return;
+      if (nie === ultimoNieLeido && (ahora - ultimoTiempoLectura) < 1800) return;
+
+      ultimoNieLeido = nie;
+      ultimoTiempoLectura = ahora;
+      bloqueadoLectura = true;
+
       const destino = window.opener;
       if (!destino || destino.closed) {
         cerrarPorError("No se encontró el Panel Docente. Cerrando...");
@@ -195,19 +208,28 @@
       if (esRepetido(nie)) {
         sonar("repetido");
         setEstado("NIE repetido ignorado: " + nie, "warn");
+        setTimeout(() => {
+          bloqueadoLectura = false;
+        }, PAUSA_POST_LECTURA_MS);
         return;
       }
 
-      recientes.set(nie, Date.now());
+      recientes.set(nie, ahora);
       enviadosSesion.add(nie);
 
       try {
         destino.postMessage({ tipo: "QR_NIE", nie: nie }, "*");
         sonar("ok");
-        setEstado("NIE enviado: " + nie + " (continúe escaneando)", "ok");
+        setEstado("NIE enviado: " + nie + " (espere un momento...)", "ok");
       } catch (e) {
         cerrarPorError("Error enviando NIE al panel. Cerrando...");
+        return;
       }
+
+      setTimeout(() => {
+        bloqueadoLectura = false;
+        if (!cerrandoPorError) setEstado("Listo para el siguiente QR...", "ok");
+      }, PAUSA_POST_LECTURA_MS);
     }
 
     window.addEventListener("message", (ev) => {
@@ -244,7 +266,7 @@
       if (cerrandoPorError) return;
       const video = document.getElementById("video");
 
-      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+      if (!bloqueadoLectura && video.readyState === video.HAVE_ENOUGH_DATA) {
         try {
           if (detector) {
             const codes = await detector.detect(video);
