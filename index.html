@@ -75,7 +75,7 @@
       <button type="button" class="btn-prim" onclick="activarAudio()">Activar sonido</button>
       <button type="button" class="btn-sec" onclick="reiniciarFiltroRepetidos()">Limpiar filtro repetidos</button>
     </div>
-    <div class="nota">La ventana permanece abierta al registrar bien; se cierra solo ante error.</div>
+    <div class="nota">La cámara pausa brevemente para mostrar confirmación, cola sin red o error de sección.</div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
@@ -92,6 +92,7 @@
     let bloqueadoLectura = false;
     let ultimoNieLeido = "";
     let ultimoTiempoLectura = 0;
+    let timerReanudaQr = null;
 
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -162,6 +163,7 @@
     }
 
     function detenerCamara() {
+      clearTimeout(timerReanudaQr);
       if (rafId) cancelAnimationFrame(rafId);
       if (stream) {
         stream.getTracks().forEach(t => t.stop());
@@ -190,6 +192,17 @@
       return enviadosSesion.has(nie) || (ahora - prev) < COOLDOWN_MS;
     }
 
+    function pausarCamaraTemporal_(ms, texto, tipo, sonidoTipo) {
+      bloqueadoLectura = true;
+      setEstado(texto, tipo);
+      if (sonidoTipo) sonar(sonidoTipo);
+      clearTimeout(timerReanudaQr);
+      timerReanudaQr = setTimeout(() => {
+        bloqueadoLectura = false;
+        if (!cerrandoPorError) setEstado("Listo para el siguiente QR...", "ok");
+      }, ms || 1600);
+    }
+
     function enviarNieAlPanel(nie) {
       const ahora = Date.now();
       if (bloqueadoLectura) return;
@@ -208,7 +221,8 @@
       if (esRepetido(nie)) {
         sonar("repetido");
         setEstado("NIE repetido ignorado: " + nie, "warn");
-        setTimeout(() => {
+        clearTimeout(timerReanudaQr);
+        timerReanudaQr = setTimeout(() => {
           bloqueadoLectura = false;
         }, PAUSA_POST_LECTURA_MS);
         return;
@@ -220,23 +234,39 @@
       try {
         destino.postMessage({ tipo: "QR_NIE", nie: nie }, "*");
         sonar("ok");
-        setEstado("NIE enviado: " + nie + " (espere un momento...)", "ok");
+        setEstado("NIE enviado: " + nie + " (esperando respuesta...)", "ok");
       } catch (e) {
         cerrarPorError("Error enviando NIE al panel. Cerrando...");
         return;
       }
 
-      setTimeout(() => {
+      clearTimeout(timerReanudaQr);
+      timerReanudaQr = setTimeout(() => {
         bloqueadoLectura = false;
         if (!cerrandoPorError) setEstado("Listo para el siguiente QR...", "ok");
-      }, PAUSA_POST_LECTURA_MS);
+      }, 4500);
     }
 
     window.addEventListener("message", (ev) => {
       const data = ev && ev.data;
       if (!data || typeof data !== "object") return;
-      if (data.tipo === "QR_ERROR") {
-        cerrarPorError(data.mensaje || "Error en Panel Docente. Cerrando...");
+
+      if (data.tipo === "QR_OK") {
+        const detalle = data.estudiante
+          ? `${data.estudiante} (${data.estado || "Presente"})`
+          : `NIE ${data.nie || ""}`;
+        pausarCamaraTemporal_(1600, "Registrado: " + detalle, "ok", "ok");
+      } else if (data.tipo === "QR_PENDIENTE") {
+        const detalle = data.estudiante
+          ? `${data.estudiante} · NIE ${data.nie || ""}`
+          : `NIE ${data.nie || ""}`;
+        pausarCamaraTemporal_(1500, "Sin red (en cola): " + detalle, "warn", "repetido");
+      } else if (data.tipo === "QR_ERROR") {
+        if (data.nie) {
+          enviadosSesion.delete(String(data.nie));
+          recientes.delete(String(data.nie));
+        }
+        pausarCamaraTemporal_(2600, data.mensaje || "Error: verifique grado o sección.", "err", "error");
       } else if (data.tipo === "QR_OK_PERMITIR_REENVIO" && data.nie) {
         enviadosSesion.delete(String(data.nie));
       }
